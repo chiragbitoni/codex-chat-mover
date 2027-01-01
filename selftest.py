@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -15,11 +16,12 @@ from pathlib import Path
 
 import codex_mover as m
 
+sys.stdout.reconfigure(errors="replace")  # the made-up names contain accents that some consoles cannot print
 tmp = Path(tempfile.mkdtemp(prefix="mover-selftest-"))
-old_home, new_home = tmp / "old" / "Old User", tmp / "new" / "New User"  # spaces on purpose
+old_home, new_home = tmp / "old" / "Old Us\u00e9r", tmp / "new" / "New Us\u00e9r"  # a space and an accent on purpose
 codex = old_home / ".codex"
 proj = old_home / "Documents" / "Codex" / "2026-01-01" / "proj"
-outside, new_outside = tmp / "old" / "Drive D" / "work", tmp / "new" / "Drive D" / "work"
+outside, new_outside = tmp / "old" / "Drive D" / "w\u00f6rk", tmp / "new" / "Drive D" / "w\u00f6rk"
 old_temp = tmp / "old" / "temp"
 work = new_home / "codex-move"
 
@@ -47,6 +49,7 @@ sqlite3.connect(codex / "sqlite" / "codex.db").execute("create table t (x)").con
 (proj / "sub" / "big.bin").write_bytes(os.urandom(3_000_000))
 (proj / "sub" / "deep" / "name with space \u00e9.txt").write_text("unicode name", encoding="utf-8")
 subprocess.run(["cmd", "/c", "mklink", "/J", str(proj / "link"), str(proj / "sub")], check=True, capture_output=True)
+subprocess.run(["cmd", "/c", "mklink", "/J", str(proj / "loop"), str(proj)], check=True, capture_output=True)  # points at its own parent
 os.utime(proj / "a.txt", (1_700_000_000.5, 1_700_000_000.5))
 outside.mkdir(parents=True)
 (outside / "w1.bin").write_bytes(os.urandom(2_500_000))
@@ -91,7 +94,7 @@ class QuietServer(m.Server):
 
 def run(*args):
     args = [str(work / "get.cmd") if a == "get.cmd" else a for a in args]  # on a real PC this is typed as .\get
-    r = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True)
+    r = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, errors="replace")
     assert r.returncode == 0, f"{args}\n{r.stdout}\n{r.stderr}"
     return r.stdout
 
@@ -125,7 +128,7 @@ try:
     assert len(pasted.files) == 1 and len(sets) == 4
     fp = next(fs for fs in sets.values() if fs.root == str(proj))
     fo = next(fs for fs in sets.values() if fs.root == str(outside))
-    assert fp.dest == r"%HOME%\Documents\Codex\2026-01-01\proj" and len(fp.links) == 1 and len(fp.chunks) >= 2, (fp.dest, fp.links)
+    assert fp.dest == r"%HOME%\Documents\Codex\2026-01-01\proj" and len(fp.links) == 2 and len(fp.chunks) >= 2, (fp.dest, fp.links)
     assert fo.dest == str(new_outside) and len(fo.chunks) >= 2
 
     Flaky.sets = sets
@@ -138,6 +141,8 @@ try:
     run("curl.exe", "-sS", "-f", "-o", "get.cmd", f"{base}/s/get.cmd")
     out = run("get.cmd", "look")
     assert "free " in out and "folder link:" in out, out
+    # the old user folder's name travels inside the script: the accent must arrive intact
+    assert str(old_home) in (m.REPORTS / "look.log").read_text(encoding="utf-8"), "a non-English letter in a path was garbled"
     out = run("get.cmd", "aside", "test")
     backup = next(new_home.glob(".codex-before-move-*"))
     assert (backup / "old-chat.txt").is_file() and (backup / "plugins").is_dir(), out
@@ -164,21 +169,30 @@ try:
         assert same(Path(m.plain(path)), new_outside / rel), rel
     assert (new_proj / "empty").is_dir()
     assert os.path.isjunction(new_proj / "link") and (new_proj / "link" / "big.bin").is_file()
+    assert os.path.isjunction(new_proj / "loop") and os.path.samefile(new_proj / "loop", new_proj)
     assert abs((new_proj / "a.txt").stat().st_mtime - 1_700_000_000.5) < 2, "file time not kept"
     assert (m.REPORTS / f"verified-{fp.name}.tsv").is_file()
 
     # 4. after a restart of the old-PC program its list of sent fingerprints is gone: the check must still pass
+    #    Also: the folder links exist now and one points at its own parent, so the check must not walk into them.
+    #    And a chat file that is no longer on the old PC must not stay in the staging folder.
     for fs in sets.values():
         fs.sha.clear()
+    (staged / "sessions" / "stale.jsonl").write_text("renamed away on the old PC")
     out = run("get.cmd", "pull", "all")
     assert "FINISHED: all 4 sets" in out and "redo=1" not in out, out
+    assert "removed a stale staged file: sessions/stale.jsonl" in out and not (staged / "sessions" / "stale.jsonl").exists(), out
+    assert f"{fp.name} check 1 (4 files here)" in out and "extra_on_new_pc=2" not in out, out
 
     # 5. damage one file and remove another: the check must notice and fetch both again
+    accented = Path("sub") / "deep" / "name with space \u00e9.txt"
     (new_proj / "a.txt").write_text("HELLO")
     (new_proj / "sub" / "big.bin").unlink()
+    (new_proj / accented).write_text("damaged")
     out = run("get.cmd", "pull", fp.name)
-    assert "redo=2" in out and "FINISHED: all 1 sets" in out, out
+    assert "redo=3" in out and "FINISHED: all 1 sets" in out, out
     assert same(proj / "a.txt", new_proj / "a.txt") and same(proj / "sub" / "big.bin", new_proj / "sub" / "big.bin")
+    assert same(proj / accented, new_proj / accented)
     assert abs((new_proj / "a.txt").stat().st_mtime - 1_700_000_000.5) < 2, "file time not kept on a re-fetch"
 
     # 6. "keep" must report a difference but never replace what is on the new PC
@@ -213,7 +227,8 @@ try:
 finally:
     if server:
         server.shutdown()
-    for link in (proj / "link", tmp / "new" / "Old User"):  # remove folder links first, so cleanup cannot follow them
+    new_links = new_home / "Documents" / "Codex" / "2026-01-01" / "proj"
+    for link in (proj / "link", proj / "loop", new_links / "link", new_links / "loop", tmp / "new" / "Old User"):  # folder links go first, so cleanup cannot follow them
         if os.path.isjunction(link):
             os.rmdir(link)
     shutil.rmtree(tmp, ignore_errors=True)

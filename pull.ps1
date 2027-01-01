@@ -35,19 +35,38 @@ function Wait-OldPc {
     }
     throw 'the old PC did not answer for 30 minutes'
 }
+function Get-Lines($url, $name) {
+    # Saved to a file and read as UTF-8, so folder names with non-English letters arrive intact.
+    $file = Join-Path $work $name
+    & curl.exe -sS -f -m 600 -o $file $url
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return @(Get-Content -LiteralPath $file -Encoding UTF8)
+}
 function Hash-Tree($root, $outFile) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $w = New-Object System.IO.StreamWriter($outFile, $false, $utf8)
-    $cut = $root.TrimEnd('\').Length + 1
+    $top = '\\?\' + $root.TrimEnd('\')  # long-path form, so deep folders can be read
+    $cut = $top.Length + 1
     $n = 0
-    foreach ($p in [System.IO.Directory]::EnumerateFiles($root, '*', [System.IO.SearchOption]::AllDirectories)) {
-        try {
-            $s = [System.IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
-            try { $h = [System.BitConverter]::ToString($sha.ComputeHash($s)).Replace('-', '').ToLower(); $len = $s.Length } finally { $s.Close() }
-        } catch { $h = 'error'; $len = -1 }
-        $w.WriteLine("$h`t$len`t" + $p.Substring($cut).Replace('\', '/'))
-        $n++
-        if (($n % 1000) -eq 0) { Awake }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($top)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        try { $dirs = [System.IO.Directory]::GetDirectories($dir); $files = [System.IO.Directory]::GetFiles($dir) }
+        catch { Log "cannot read folder $dir"; continue }
+        foreach ($d in $dirs) {
+            # Folder links are not entered: they can point anywhere, even back at their own parent.
+            if (-not ([System.IO.File]::GetAttributes($d) -band [System.IO.FileAttributes]::ReparsePoint)) { $stack.Push($d) }
+        }
+        foreach ($p in $files) {
+            try {
+                $s = [System.IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
+                try { $h = [System.BitConverter]::ToString($sha.ComputeHash($s)).Replace('-', '').ToLower(); $len = $s.Length } finally { $s.Close() }
+            } catch { $h = 'error'; $len = -1 }
+            $w.WriteLine("$h`t$len`t" + $p.Substring($cut).Replace('\', '/'))
+            $n++
+            if (($n % 1000) -eq 0) { Awake }
+        }
     }
     $w.Close()
     return $n
@@ -56,8 +75,8 @@ function Hash-Tree($root, $outFile) {
 $results = @()
 try {
     Log "start: sets=$Sets options=$($opts -join ' ')"
-    $plan = & curl.exe -sS -f -m 600 "$base/plan"
-    if ($LASTEXITCODE -ne 0 -or -not $plan) { throw 'cannot reach the old PC' }
+    $plan = Get-Lines "$base/plan" 'plan.txt'
+    if (-not $plan) { throw 'cannot reach the old PC' }
     $want = if ($Sets -eq 'all') { $null } else { $Sets -split ',' }
     $tarFlags = if ($opts -contains 'keep') { '-xkf' } else { '-xf' }
 
@@ -135,8 +154,16 @@ try {
             $answer = @(Get-Content -LiteralPath $answerFile -Encoding UTF8)
             $summary = $answer[0]
             $redo = @($answer | Where-Object { $_.StartsWith("R`t") })
+            # In the two staging folders a file the old PC no longer has is stale (Codex renamed or packed it).
+            # It must not travel into the Codex folder next to its replacement. Your own folders are never cleaned.
+            $stale = @()
+            if ($name -eq 'store' -or $name -eq 'pasted') { $stale = @($answer | Where-Object { $_.StartsWith("X`t") }) }
             Log "$name check $round ($count files here): $summary"
-            if ($redo.Count -eq 0 -or ($opts -contains 'keep') -or $round -ge 3) { break }
+            if (($redo.Count -eq 0 -and $stale.Count -eq 0) -or ($opts -contains 'keep') -or $round -ge 3) { break }
+            foreach ($x in $stale) {
+                Remove-Item -LiteralPath (Join-Path $dest $x.Substring(2).Replace('/', '\')) -Force -ErrorAction SilentlyContinue
+                Log "$name removed a stale staged file: $($x.Substring(2))"
+            }
             foreach ($r in $redo) {
                 $tag, $idx, $mtime, $rel = $r -split "`t", 4
                 $target = Join-Path $dest $rel.Replace('/', '\')
@@ -150,7 +177,7 @@ try {
     }
 
     # Folder links (junctions) are made last so the check above does not walk into them.
-    $links = & curl.exe -sS -f -m 120 "$base/links"
+    $links = Get-Lines "$base/links" 'links.txt'
     foreach ($l in $links) {
         $set, $link, $target = $l -split "`t"
         if (-not $link -or ($want -and ($want -notcontains $set))) { continue }
@@ -160,7 +187,7 @@ try {
         else { cmd /c "mklink /J `"$link`" `"$target`"" | Out-Null; Log "link made: $link -> $target (exit code $LASTEXITCODE)" }
     }
 
-    $bad = @($results | Where-Object { $_ -notmatch ' redo=0 ' })
+    $bad = @($results | Where-Object { $_ -notmatch ' redo=0 ' -or ($_ -match 'set=(store|pasted) ' -and $_ -notmatch ' extra_on_new_pc=0 ') })
     if ($bad.Count) { Log "FINISHED WITH PROBLEMS in $($bad.Count) of $($results.Count) sets. Run this step again." }
     else { Log "FINISHED: all $($results.Count) sets are here and every file matches the old PC. Next: get link, then get switch" }
     Report 'result' (($results -join "`n") + "`n")

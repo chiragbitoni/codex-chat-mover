@@ -13,7 +13,9 @@ if (Get-Process ChatGPT, codex -ErrorAction SilentlyContinue) { Say 'Codex is RU
 Get-PSDrive -PSProvider FileSystem | ForEach-Object { Say ("drive {0}: {1:N1} GB free" -f $_.Name, ($_.Free / 1GB)) }
 
 # Would anything already on this PC be in the way of the folders to copy?
-$plan = & curl.exe -sS -f -m 600 "$base/plan"
+$planFile = Join-Path $work 'plan.txt'  # saved and read as UTF-8, so names with non-English letters arrive intact
+& curl.exe -sS -f -m 600 -o $planFile "$base/plan"
+$plan = if ($LASTEXITCODE -eq 0) { @(Get-Content -LiteralPath $planFile -Encoding UTF8) } else { Say 'could not get the list of folders from the old PC'; @() }
 foreach ($line in $plan) {
     $name, $dest, $chunks, $files, $bytes = $line -split "`t"
     $dest = $dest.Replace('%HOME%', $env:USERPROFILE)

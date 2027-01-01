@@ -116,7 +116,7 @@ class FileSet:
             entries = sorted(it, key=lambda e: e.name.lower())
         for e in entries:
             r = f"{rel}/{e.name}" if rel else e.name
-            if e.is_junction():
+            if e.is_junction() or (e.is_symlink() and e.is_dir()):  # never entered: a link can point back at its parent
                 self.links.append((r, plain(os.readlink(e.path))))
             elif e.is_dir():
                 self.dirs.append(r)
@@ -319,7 +319,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 text = (HERE / parts[1]).read_text(encoding="ascii")
                 old_home = str(HOME).replace("'", "''")  # it lands inside a single-quoted PowerShell string
                 text = text.replace("__BASE__", f"http://{BIND[0]}:{BIND[1]}/{TOKEN}").replace("__OLD_HOME__", old_home)
-                self.reply(200, text.replace("\r\n", "\n").replace("\n", "\r\n"))
+                # a .ps1 gets a byte-order mark: without it Windows PowerShell misreads non-English letters in the path
+                mark = "\ufeff" if parts[1].endswith(".ps1") else ""
+                self.reply(200, mark + text.replace("\r\n", "\n").replace("\n", "\r\n"))
             elif len(parts) == 3 and parts[0] == "tar":
                 self.send_tar(self.sets[parts[1]], int(parts[2]))
             elif len(parts) == 3 and parts[0] == "file":
@@ -436,7 +438,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     f.write(f"{sha}\t{size}\t{rel}\n")
         log("server.log", head)
         print(f"  checked: {head}", flush=True)
-        return "\n".join([head] + redo) + "\n"
+        return "\n".join([head] + redo + [f"X\t{r}" for r in extra]) + "\n"
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -491,7 +493,7 @@ def measure(root, limit=500_000):
         try:
             with os.scandir(stack.pop()) as it:
                 for e in it:
-                    if e.is_junction():
+                    if e.is_junction() or e.is_symlink():
                         continue
                     if e.is_dir():
                         stack.append(e.path)

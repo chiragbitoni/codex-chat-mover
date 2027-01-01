@@ -16,11 +16,15 @@ Codex Chat Mover does the move properly, over your home network, and proves that
 - **Your sign-in stays where it is.** Sign-in files never leave the old PC.
 - **Nothing to install on the new PC.** It uses what Windows already has: PowerShell, curl and tar.
 
-## Tested on a real move
+## Built from a real move
+
+This tool grew out of one real move between two Windows 11 PCs:
 
 - 163 GB, 521,742 files, 7 chats (two of them very long).
-- At the end, every file on the new PC matched the old PC.
+- At the end, every file on the new PC matched the old PC, and all 7 chats opened with their full history.
 - During that move the Wi-Fi dropped and one part never arrived. The file check noticed the 1,634 missing files and fetched them again. The cause is fixed, and it now has its own test.
+
+What you download here is that tool made general, so it works with any user name and any folders. It passes a full rehearsal (`python selftest.py`) and plans that same move file for file. It has not yet been run between two PCs in exactly this form, so please open an issue and say how your move went.
 
 ## How it works
 
@@ -63,7 +67,7 @@ Codex Chat Mover does the move properly, over your home network, and proves that
    ```
    python codex_mover.py serve 192.168.1.20
    ```
-   Windows may ask whether Python may use the network. Allow it for **private networks**. The program then prints the exact commands for the new PC.
+   Windows may ask whether Python may use the network. Allow it for the kind of network you are on (Windows calls it **private** or **public**). The program then prints the exact commands for the new PC.
 
 ### On the new PC
 
@@ -101,7 +105,8 @@ Open PowerShell and run the printed commands, one at a time:
 ## Good to know
 
 - **Unofficial.** This is not made or supported by OpenAI. A future Codex version may store chats differently.
-- **Tested on one pair of Windows 11 PCs**, with Codex app version 26.1218. Windows only.
+- **Young project.** The move it was built from used one pair of Windows 11 PCs and Codex app version 26.1218. Windows only.
+- **Folder links stay links.** A folder link (junction) inside one of your folders is made again on the new PC. Its content is not copied twice.
 - **It replaces, it does not merge.** The new PC ends up with the old PC's chats. What was on the new PC before goes into the backup folder.
 - **Same drive letters.** A folder outside your user folder goes to the same path on the new PC. If the new PC has no such drive, that folder is skipped and the tool tells you.
 - **Same account.** Chats belong to the ChatGPT account that made them.
@@ -113,7 +118,7 @@ Open PowerShell and run the printed commands, one at a time:
 ## Questions
 
 **"Could not get ... from the old PC."**
-Is `codex_mover.py serve` still running there? Did you allow Python through the firewall? Are both PCs on the same network?
+Most often this is the firewall on the old PC. When Python first listens, Windows asks whether to allow it. It must be allowed for the kind of network you are on, private or public (see Settings > Network & internet). Also check that `codex_mover.py serve` is still running there and that both PCs are on the same network.
 
 **It stopped half way.**
 Run `.\get pull all` again. Parts that already arrived are skipped, and every file is checked again.

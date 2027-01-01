@@ -1,0 +1,4 @@
+# Your own move: the secret, database copies, logs and your folder list. Never part of the project.
+state/
+folders.txt
+__pycache__/
